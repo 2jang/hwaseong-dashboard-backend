@@ -1137,7 +1137,10 @@ DB 는 그 옆에 붙습니다: `server/static/*.json` → `06_load_db.py` → `
 
 | 문서 | 내용 |
 |---|---|
-| [docs/API_SPEC.md](docs/API_SPEC.md) | 엔드포인트 13개 목차 · 응답 예시 **(정본** — `daytype`·`/chat` 상세는 문서 머리 경고 참고**)** |
+| [docs/API_SPEC.md](docs/API_SPEC.md) | **API 계약의 정본** — 공개 13경로 + 관리자 10경로 · 요청/응답 · 오류 |
+| [docs/SERVER_ARCHITECTURE.md](docs/SERVER_ARCHITECTURE.md) | 3계층 구조 · 기동 순서 · 동시성 모델 · 상태 저장 위치 · 알려진 제약 |
+| [docs/DB_SCHEMA.md](docs/DB_SCHEMA.md) | PostgreSQL 운영 스키마 — 소유권 분리(`batch_*`/`admin_*`/`v_*`) · 뷰 · 인덱스 |
+| [docs/SENSITIVITY.md](docs/SENSITIVITY.md) | 민감도 분석 — 가중치·단가·비교 기준을 흔들면 Top10·추천이 얼마나 달라지는가 (`analysis/11_sensitivity.py`) |
 | [docs/REPORT_PIPELINE_PLAN.md](docs/REPORT_PIPELINE_PLAN.md) | AI 보고서 생성 경로 보강 — 계획과 구현 결과 |
 | [docs/ADMIN_UPLOAD_PLAN.md](docs/ADMIN_UPLOAD_PLAN.md) | 관리자 콘솔 CSV 업로드 — 계획과 구현 결과 (main 머지 + 라이브 활성화 2026-08-24, 잔여 항목은 문서 헤더 참고) |
 

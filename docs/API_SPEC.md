@@ -1,11 +1,14 @@
 # 화성시 버스 대시보드 API 명세서
 
 > **Base URL** `http://localhost:8000`  
-> **버전** v1 · **업데이트** 2026-08-13  
+> **버전** v1 · **업데이트** 2026-09-15  
 > **기동** `pip install -r requirements.txt` → `python main.py` ([README §1](../README.md#1-빠른-실행))  
 > **Docker** `docker compose up --build`
 >
 > 이 문서가 엔드포인트 계약의 정본입니다. 응답 예시는 실서버(`/openapi.json`) 기준입니다.
+>
+> 함께 보기 — [SERVER_ARCHITECTURE.md](SERVER_ARCHITECTURE.md) (프로세스·동시성·상태 저장)
+> · [DB_SCHEMA.md](DB_SCHEMA.md) (저장소) · 프론트 저장소 `docs/API.md` (렌더링 계약).
 
 ---
 
@@ -27,11 +30,32 @@
 | 12 | `/api/v1/scenarios` | POST | 시나리오 공유 저장 (공유 링크의 실체) |
 | 13 | `/api/v1/scenarios/{id}` | GET | 공유 시나리오 조회 |
 
-> ⚠️ 이 목차는 2026-08-27 기준 13개로 맞췄지만, **아래 각 절의 상세 스펙(요청·응답 예시)은
-> 여전히 2026-08-13 시점**입니다 — `daytype`(평일/주말) 파라미터가 `/grid`·`/priorities`·
-> `/simulations`·`/recommendations`·`/scenarios`·`/reports/draft` 에 추가된 것과 `/chat` 의
-> 상세 스펙은 아직 아래에 반영되지 않았습니다. 지금 정확한 요청 스키마는 `server/main.py` 의
-> Pydantic 모델(`SimRequest`·`RecommendRequest`·`ChatRequest` 등)을 보세요.
+관리자 콘솔 10경로 — 상세는 **[§14](#14-관리자-콘솔-api-apiv1admin)**.
+
+| § | 엔드포인트 | 메서드 | 쓰기 토큰 | 설명 |
+|---|---|---|---|---|
+| 14.1 | `/api/v1/admin/params` | GET | — | 파라미터 대장 (값·근거·기본값) |
+| 14.2 | `/api/v1/admin/params` | POST | ✔ | 파라미터 오버라이드 저장 |
+| 14.3 | `/api/v1/admin/grid-overrides` | GET | — | 격자 판정 오버라이드 목록 |
+| 14.4 | `/api/v1/admin/grid-overrides` | POST | ✔ | 격자 판정 덮어쓰기 |
+| 14.5 | `/api/v1/admin/grid-overrides/revoke` | POST | ✔ | 되돌리기 (삭제 아님) |
+| 14.6 | `/api/v1/admin/refresh` | POST | ✔ | 데이터 최신화 잡 |
+| 14.7 | `/api/v1/admin/upload/template` | GET | — | 예시 CSV (**파일 다운로드**) |
+| 14.8 | `/api/v1/admin/upload` | POST | ✔ | 원본 데이터 교체 (기본 비활성) |
+| 14.9 | `/api/v1/admin/status` | GET | — | 데이터 출처·잡 진행·디스크 |
+| 14.10 | `/api/v1/admin/history` | GET | — | 변경 이력 (append-only) |
+
+정적 마운트 둘 — `/data`(계약 JSON), `/app`(프론트 화면).
+
+> 📌 **요청 스키마의 정본은 `server/main.py` 의 Pydantic 모델**(`SimRequest` ·
+> `RecRequest` · `ReportRequest` · `ChatRequest` · `ScenarioSaveRequest`)과
+> `server/admin.py` 의 모델(`SaveRequest` · `GridOverrideRequest` · `RefreshRequest` ·
+> `UploadRequest`)입니다. 이 문서와 어긋나면 코드 쪽이 맞습니다.
+>
+> §1~§9 의 **응답 예시 본문**은 2026-08-13 스냅샷이라 일부 필드가 그 뒤에 늘었습니다
+> (`/simulations` 의 `overBudget`, `/recommendations` 의 `weekendImpact` ·
+> `expectedResolvedElderlyTrips` 등). 필드 **추가**만 있었고 기존 키의 의미가 바뀐 적은
+> 없습니다.
 
 ---
 
@@ -44,8 +68,12 @@ Accept: application/json
 ```
 
 ### CORS · 미들웨어
-모든 오리진 허용 (`allow_origins=["*"]`). 별도 인증 없음.
-**메서드는 GET·POST 만 허용**합니다 (`allow_methods=["GET","POST"]`).
+모든 오리진 허용 (`allow_origins=["*"]`).
+**메서드는 GET·POST 만 허용**합니다 (`allow_methods=["GET","POST"]`) — PUT 을 쓰면
+교차 출처(Pages 배포본 → EC2) 프리플라이트가 막혀 프론트도 두 메서드만 씁니다.
+
+**§1~§13 공개 경로는 인증이 없습니다.** 관리자 경로(`/api/v1/admin/**`)만 §14.0 의
+읽기/쓰기 분리 규칙을 따릅니다.
 
 응답 1KB 이상은 gzip 으로 나갑니다 (`GZipMiddleware(minimum_size=1024)`).
 
@@ -65,6 +93,22 @@ REST 외에 정적 마운트가 둘 있습니다.
 | `day` | 낮 | 09–17시 |
 | `pm` | 퇴근 | 17–19시 |
 | `night` | 심야 | 22–24시 |
+
+유효하지 않은 값 → `400 Bad Request`
+
+### 요일 코드 (`daytype`)
+
+| 값 | 뜻 | 비고 |
+|---|---|---|
+| `wd` | 평일 | **기본값.** 기존 데이터 키(`grid_{period}`)를 그대로 씀 |
+| `we` | 주말 | `grid_{period}_we` — `05_load.py` 를 돌리지 않은 배포본에는 없을 수 있음 |
+
+받는 곳: `GET /grid` · `GET /priorities` · `POST /simulations` · `POST /scenarios` ·
+`POST /chat` · `POST /reports/draft`(`context.daytype`).
+
+`POST /recommendations` 는 **받지 않습니다** — 추천은 평일·주말을 **항상 함께** 고려해
+고르고(`_greedy` 의 목적함수가 `wd + we` 합산), 주말 쪽 결과를 응답의 `weekendImpact`
+블록으로 보고합니다. 요일을 고르는 축이 아니라 둘 다 반영하는 설계입니다.
 
 유효하지 않은 값 → `400 Bad Request`
 
@@ -748,9 +792,127 @@ REST 외에 정적 마운트가 둘 있습니다.
 
 ---
 
-## 10. `GET /api/v1/providers`
+## 10. `POST /api/v1/chat`
+
+모드 둘이 같은 엔드포인트를 씁니다.
+
+| `mode` | 쓰임 | 화면 |
+|---|---|---|
+| `help` | 화면 질문에 답하고 **화면을 조작**해 줌 | 우하단 서랍 "AI 도우미" |
+| `report` | 현재 보고서 초안을 지시대로 고쳐 씀 | 보고서 모달 안 |
+
+**서버는 무상태입니다.** 대화 이력은 클라이언트가 들고 있다가 매 요청에 실어 보냅니다
+(`chat.js` 가 `sessionStorage` 에 보관 — 탭 전용).
+
+### 요청
+
+```json
+{
+  "mode": "help",
+  "period": "am",
+  "daytype": "wd",
+  "messages": [
+    { "role": "user",      "content": "향남읍에서 가장 심한 격자가 어디야?" },
+    { "role": "assistant", "content": "…" },
+    { "role": "user",      "content": "거기에 똑버스 넣어줘" }
+  ],
+  "context": { "cellId": "다사6707", "layer": "mi", "screen": "simulation" },
+  "draft": null,
+  "provider": "auto",
+  "model": null,
+  "stream": true
+}
+```
+
+| 필드 | 기본 | 설명 |
+|---|---|---|
+| `mode` | `"help"` | `help` \| `report`. 그 외 → **400** |
+| `period` · `daytype` | `"am"` · `"wd"` | `<사실>` 팩이 화면과 같은 축을 읽게 |
+| `messages` | `[]` | `role` 이 `user`/`assistant` 이고 `content` 가 빈 문자열이 아닌 것만 남김. **마지막은 반드시 `user`** — 아니면 400 |
+| `context` | `{}` | 지금 화면 상태. 그대로 `<지금 화면>` 블록으로 프롬프트에 실림 |
+| `draft` | `null` | `mode=report` 일 때 현재 초안 전체 |
+| `provider` · `model` | `"auto"` · `null` | §11 과 같은 규칙 |
+| `stream` | `false` | `true` 면 `text/event-stream` |
+
+한도 — 메시지 한 건 **2,000자**(초과분은 잘림), 이력 **10턴**(= 20개, 오래된 것부터 버림).
+
+### 응답 (비스트리밍)
+
+```json
+{
+  "reply": "향남읍에서 출근 시간대 MI 가 가장 높은 곳은 다사6707 입니다.",
+  "actions": [
+    { "type": "select", "cellId": "다사6707" },
+    { "type": "place",  "tool": "drt", "cellId": "다사6707" }
+  ],
+  "action": { "type": "select", "cellId": "다사6707" },
+  "ok": true,
+  "provider": "Gemini (Google)",
+  "model": "gemini-3.1-pro-preview"
+}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `reply` | 화면에 보여 줄 문장 |
+| `actions` | 실행할 화면 조작 목록. **최대 4건** |
+| `action` | `actions[0]` — 구버전 화면 호환용. 비면 `{"type":"none"}` |
+| `ok` | `false` 면 AI 를 쓸 수 없는 상태(키 없음·호출 실패·혼잡). `reply` 에 사유가 들어감 |
+| `draft` | `mode=report` 일 때만. **초안 통째 교체용** |
+| `draftRejected` | 값 `"sections_shrank"` — 모델이 섹션을 줄여 보내 반영하지 않았다는 뜻 |
+
+#### 액션 화이트리스트
+
+```
+period · daytype · layer · show · select · place · undo · reset
+budget · strategy · scope · recommend · report · nav · none
+```
+
+**여기 없는 `type` 은 조용히 버립니다.** 프론트도 같은 화이트리스트로 한 번 더 거릅니다
+(`chat.js` 의 `runAction`) — 두 겹인 이유는 계층마다 아는 것이 달라서입니다. 서버는
+계약을, 화면은 그 화면에 그 기능이 있는지를 압니다.
+
+`none` 은 실행 목록에서 제외되고, `nav` 는 페이지를 떠나므로 그 뒤 액션은 잘립니다.
+
+### 응답 (`stream: true`)
+
+`Content-Type: text/event-stream`. 이벤트 둘뿐입니다.
+
+```
+event: delta
+data: {"text":"향남읍에서 출근 시간대"}
+
+event: delta
+data: {"text":" MI 가 가장 높은 곳은"}
+
+event: done
+data: {"reply":"…","actions":[…],"action":{…},"ok":true,"provider":"…","model":"…"}
+```
+
+- `delta.text` 는 **누적분이 아니라 새로 늘어난 조각**이고, 모델이 뱉는 JSON 중
+  `reply` 문자열 부분만 골라 냅니다(`_ReplyExtractor`).
+- **`done` 이 정본입니다.** `delta` 를 이어붙인 것과 `done.reply` 가 다르면 `done` 을
+  쓰세요. 실패도 `done` 하나로 옵니다(`ok: false`).
+- 이 응답만 gzip 을 두 겹으로 막습니다 — 조각이 압축 버퍼에 고이면 "한 번에 뭉쳐서"
+  도착해 스트리밍을 붙인 의미가 사라집니다.
+
+### 오류
+
+| 코드 | 상황 |
+|---|---|
+| 400 | `mode`·`period`·`daytype`·`provider` 가 잘못됨, 마지막 메시지가 `user` 가 아님 |
+| 200 + `ok:false` | 키 없음 · 호출 실패 · 대기열 초과. **500 을 던지지 않습니다** |
+
+`stream: true` 로 요청했으면 실패도 SSE 로 나갑니다 — 화면의 파서가 갈리지 않게.
+
+---
+
+## 11. `GET /api/v1/providers`
 
 환경변수 기반으로 사용 가능한 AI 프로바이더와 모델 목록을 반환합니다. 프론트엔드 드롭다운 구성에 활용하세요.
+
+> `openrouter` 는 폴백 전용(`internal`)이라 **이 목록에 나오지 않습니다.** 주 프로바이더
+> 호출이 실패했을 때만 서버가 한 번 더 시도합니다.
 
 ### 응답
 
@@ -806,7 +968,7 @@ REST 외에 정적 마운트가 둘 있습니다.
 
 ---
 
-## 11. `POST /api/v1/scenarios` · 12. `GET /api/v1/scenarios/{id}`
+## 12. `POST /api/v1/scenarios` · 13. `GET /api/v1/scenarios/{id}`
 
 시뮬레이션 배치안의 **공유 링크의 실체**입니다. 프론트의 [공유 링크] 버튼이 현재
 배치·예산·시간대를 저장하고, 받은 `id` 를 `simulation.html?scenario={id}` 로 조립해
@@ -850,6 +1012,198 @@ REST 외에 정적 마운트가 둘 있습니다.
 
 ---
 
+## 14. 관리자 콘솔 API `/api/v1/admin/**`
+
+`server/admin.py` · 화면은 `admin.html`. 라우터 전체가 항상 마운트됩니다.
+
+### 14.0 인증 — 읽기와 쓰기를 나눕니다
+
+> **"보는 데는 잠금이 없고, 바꾸는 데만 잠금이 있습니다."**
+
+| | `ADMIN_TOKEN` 미설정 | 설정됨 |
+|---|---|---|
+| **GET** | 열림 | **열림** (토큰이 있으면 `auth.fail` 이력까지 보임) |
+| **POST** | 통과 + 기동 로그·화면 배너 경고 | `Authorization: Bearer <token>` 필수 |
+
+```
+Authorization: Bearer <ADMIN_TOKEN>
+```
+
+- 비교는 `hmac.compare_digest`.
+- 실패 시 **1초 지연** 후 401. 연속 10회면 **10분 잠금**(429).
+- 잠금은 **전역 카운터**입니다 — IP별 잠금은 행사장 NAT 오차단으로 롤백된 전례가
+  있습니다. 정답 토큰은 잠금 중에도 통과합니다(잠금은 브루트포스 지연 장치이지 정당한
+  관리자를 봉쇄하는 장치가 아니라서).
+- `auth.fail` 이력의 IP 는 `X-Forwarded-For` **최우측**(신뢰 프록시 Caddy 가 덧붙인
+  실제 접속 IP)을 씁니다. 최좌측은 위조 가능합니다.
+
+> ⚠️ **공개 인터넷에 노출된 서버라면 `ADMIN_TOKEN` 은 선택이 아닙니다.** 없으면 누구나
+> 단가·모델 상수를 바꾸고 재계산을 트리거할 수 있고, `workers=1` 이라 재계산 반복만으로
+> 전 API 가 멎습니다.
+
+---
+
+### 14.1 `GET /admin/params` — 파라미터 대장
+
+편집 가능한 런타임 파라미터와 읽기 전용 기준선 상수를 **근거·기본값·적용 범위와 함께**
+돌려줍니다. 화면이 표로 그대로 그립니다.
+
+| 그룹 | 키 | scope |
+|---|---|---|
+| `effect` | `sim.headwayMult` · `sim.fstar.{am,day,pm,night}` · `sim.phi.{am,day,pm,night}` | runtime |
+| `cost` | `cost.{stop,drt,freq}.krw` · `cost.defaultBudget` · `rec.maxPlacements` | runtime |
+| `model` | `model.busTripRate` · `model.minFreqPerHour` | runtime |
+| `baseline` | `baseline.{wFreq,dampExp,miClamp,eldCoef,covThresholdM}` | pipeline · **`locked`** |
+
+각 행에 `key` · `label` · `unit` · `type` · `default` · `value` · `scope` · `group` ·
+`note`(근거) · `applies`(적용 범위) · `locked` 가 들어갑니다.
+
+### 14.2 `POST /admin/params` — 저장
+
+```json
+{ "changes": { "cost.drt.krw": 200000000 }, "reason": "2026년 단가 고시 반영", "actor": "admin" }
+```
+
+| 검증 | 실패 시 |
+|---|---|
+| 잡 실행 중이 아닌가 | **409** |
+| `changes` 가 비지 않았는가 | 400 |
+| 모든 키가 `SPECS` 에 있는가 | 400 |
+| `locked`(pipeline scope) 키가 섞이지 않았는가 | 400 — 화면에서 감추는 것만으로는 부족, API 는 열려 있음 |
+| 형·유한성 / 비용 > 0 | 400 |
+
+**전건 통과 시에만 적용합니다**(all-or-nothing — `_validate_placements` 와 같은 철학).
+`reason` 은 **선택**입니다(2026-08-26 완화 — 5자 강제가 "관리자 콘솔에서 수정" 같은
+무의미한 문구만 낳았고, 강제가 기록의 질을 만들지 못했습니다). 200자에서 잘립니다.
+
+저장 성공 시 `var/admin/params_override.json` 원자 교체 + `params_history.jsonl` 한 줄
+추가 + `apply_runtime_params()` 즉시 반영 — **재계산 불필요**.
+
+`changes` 의 값을 `null` 로 주면 그 키의 오버라이드를 해제(기본값 복귀)합니다.
+
+### 14.3 `GET /admin/grid-overrides` — 격자 판정 오버라이드 목록
+
+```json
+{
+  "overrides": [ … ],            // 최신이 위
+  "liveCount": 3,
+  "fields": { "quadrant": { "kind": "enum", "allowed": ["need","over","drt","ok","mid"] }, … },
+  "canWrite": true
+}
+```
+
+`canWrite` 는 이 요청이 쓰기 권한까지 가졌는지입니다 — 화면이 버튼 활성화에 씁니다.
+
+### 14.4 `POST /admin/grid-overrides` — 저장
+
+```json
+{ "gridId": "다사6707", "period": "am", "daytype": "wd",
+  "field": "quadrant", "value": "need", "reason": "현장 확인", "actor": "admin" }
+```
+
+| 필드 | 허용값 |
+|---|---|
+| `field` | `quadrant` · `action` · `priorityScore` |
+| `period` | `am` \| `day` \| `pm` \| `night` |
+| `daytype` | `wd` \| `we` |
+
+> `mi` · `demand` · `supply` 는 **1단계에서 열지 않았습니다** — 색 bin·산점도와 얽혀 있어
+> 한 칸만 고치면 스케일 전체가 어긋납니다.
+
+같은 `(격자, 시간대, 요일, 필드)` 에 살아 있는 오버라이드는 하나뿐이고, 새 저장이 옛것을
+자동 무효화합니다([DB_SCHEMA.md](DB_SCHEMA.md) 의 유니크 인덱스와 같은 규칙).
+
+### 14.5 `POST /admin/grid-overrides/revoke` — 되돌리기
+
+```json
+{ "id": "<오버라이드 id>", "reason": "오판", "actor": "admin" }
+```
+
+**삭제가 아니라 무효화입니다.** 이력에는 되돌린 기록이 새 줄로 남습니다.
+
+### 14.6 `POST /admin/refresh` — 데이터 최신화
+
+```json
+{ "steps": ["reload"], "reason": "…", "actor": "admin", "uploadId": null, "apply": false }
+```
+
+| `steps` 항목 | 실행 |
+|---|---|
+| `join` | `analysis/03_join.py` |
+| `model` | `analysis/04_model.py` |
+| `validate` | `analysis/07_validate.py` |
+| `load` | `analysis/05_load.py` → `server/static/` 갱신 |
+| `db` | `analysis/06_load_db.py` → PG 적재 |
+| `reload` | 인프로세스 재적재 (스냅샷 → 파라미터 → 격자 오버라이드) |
+
+- 어떤 순서로 보내든 **`join → model → validate → load → db → reload` 순서로 실행**합니다.
+- 잡은 프로세스 지역 상태 하나뿐이라 동시 실행은 **409**.
+- `uploadId` 가 있으면 `["join","model","validate","load","reload"]` 로 고정됩니다.
+  `uploadId` 가 없으면 **종전과 100% 동일하게** 동작합니다 — 배포된 프론트가
+  `{steps, reason, actor}` 만 보내기 때문입니다.
+- 응답은 즉시 오고, 진행 상황은 `GET /admin/status` 의 `job` 블록으로 폴링합니다.
+
+### 14.7 `GET /admin/upload/template?datasetId=` — 예시 CSV
+
+`Content-Disposition: attachment` 로 파일이 내려옵니다(**JSON 이 아닙니다** — `api.call`
+로 받을 수 없어 프론트가 `<a href>` 를 직접 만듭니다). 헤더 한 줄 + 라이브 파일 앞 3행.
+
+**헤더 정본을 서버가 줍니다.** 프론트가 컬럼 이름을 따로 들고 있으면 두 값이 갈리는데,
+그때 나는 증상이 하필 "예시대로 만들었는데 400 컬럼이 다릅니다"라 사용자가 원인을 찾을
+방법이 없습니다.
+
+### 14.8 `POST /admin/upload` — 원본 데이터 교체
+
+```json
+{ "datasetId": "boarding", "filename": "boarding_2026.csv",
+  "contentB64": "…", "reason": "…", "actor": "admin" }
+```
+
+| `datasetId` | 파일 | 최소 행 | 최대 크기 |
+|---|---|---|---|
+| `stopsNational` | `stops_national_hwaseong.csv` | 500 | 8MB |
+| `flowHourly` | `flow_hourly.csv` | 100 | 8MB |
+| `boarding` | `boarding_hwaseong.csv` | 10,000 | 20MB |
+
+- 본문 전체 상한은 **32MB** (미들웨어 + Caddy `request_body` 두 겹).
+- 기본 **꺼져 있습니다** — `GET /admin/status` 의 `upload.enabled` 로 확인.
+- 업로드는 스테이징(`var/uploads/`)까지만 하고, 반영은 `POST /admin/refresh` 에
+  `uploadId` + `apply: true` 를 실어야 일어납니다(**드라이런 후 확정** 2단계).
+
+### 14.9 `GET /admin/status` — 상태
+
+```json
+{
+  "data":      { "source": "json", "loadedAt": "…", "metaUpdatedAt": "…",
+                 "gridCells": 786, "kpiAm": { … } },
+  "overrides": { "count": 2, "keys": ["cost.drt.krw", …], "updatedAt": "…" },
+  "job":       { "id": …, "status": "idle|running|success|failed", "steps": […],
+                 "step": "model", "startedAt": …, "finishedAt": …,
+                 "error": null, "result": …, "logTail": ["…"] },
+  "env":       { "dbConfigured": false, "varDirWritable": true,
+                 "authRequired": true, "writeLocked": true },
+  "upload":    { "enabled": false, "applyEnabled": false, "targets": [], "last": null },
+  "disk":      { … }
+}
+```
+
+`data.source` 가 `"db"` / `"json"` 중 무엇인지가 **DB 를 켰다고 믿으면서 실제로는 JSON 을
+읽고 있는 상태**를 잡아내는 유일한 화면 신호입니다. `logTail` 은 최근 40줄.
+
+### 14.10 `GET /admin/history?limit=50&kind=` — 변경 이력
+
+`var/admin/params_history.jsonl` 을 최신순으로. `limit` 은 1~500(기본 50),
+`kind` 는 이벤트 종류 접두사(`params` · `grid` · `refresh` · `upload` · `auth` …).
+
+```json
+{ "total": 128, "items": [ { "at": "…", "kind": "params.save", "actor": "admin",
+                             "reason": "…", "changes": { … } }, … ] }
+```
+
+`kind: "auth.fail"` 항목은 접속 IP 를 담고 있어 **쓰기 권한이 있는 요청에만** 보입니다.
+
+---
+
 ## 부록 A — 서버 실행
 
 ```bash
@@ -886,8 +1240,22 @@ AI_PROVIDER=claude
 # 기본 모델 재지정 — AI_PROVIDER 와 짝으로 설정할 때만 적용됩니다
 AI_MODEL=claude-sonnet-5
 
-# PostgreSQL (선택 — 현재 미사용)
+# PostgreSQL (선택 — 없으면 계약 JSON 으로 완전히 동작합니다)
+# ⚠️ psycopg2 가 이미지에 들어 있어야 실제로 DB 를 읽습니다. 없으면 조용히 JSON 으로 갑니다.
 DATABASE_URL=postgresql://hw:<POSTGRES_PASSWORD>@db:5432/hwaseong
+
+# 관리자 콘솔 쓰기 잠금 (§14.0). 공개 서버에서는 필수입니다.
+ADMIN_TOKEN=<충분히 긴 무작위 문자열>
+
+# AI 동시성·속도 (§10·§11 — 기본값으로 충분합니다)
+AI_MAX_CONCURRENCY=6
+AI_QUEUE_TIMEOUT_S=25
+AI_REQUEST_TIMEOUT_S=120
+AI_THINKING_BUDGET=256
+AI_CHAT_MAX_TOKENS=2048
+
+# 런타임 쓰기 디렉토리 (오버라이드·이력·시나리오·업로드)
+HW_VAR_DIR=./var
 ```
 
 공공데이터 수집용 키(`DATA_GO_KR_KEY_*`·`TAGO_*`·`GG_BUS_ROUTE_BASE` 등)는 원본 API 를

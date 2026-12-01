@@ -1226,3 +1226,91 @@ def test_report_uses_system_prompt(c, monkeypatch):
     assert "출근" not in seen["system"] and "2026-" not in seen["system"]
     # 가변값은 user 쪽에 있어야 한다
     assert "출근" in seen["user"]
+
+
+def test_overrides_survive_batch_reload(c, monkeypatch, tmp_path):
+    """★ 소유권 분리의 핵심 검증 — **배치 재적재 후에도 사람이 고친 값이 살아남는다.**
+
+    기존 test_grid_override_wiring 은 "저장 즉시 반영 + 되돌리면 복원"까지만 덮는다.
+    그런데 이 설계가 막으려는 사고는 그게 아니라 **"관리자가 화요일에 수정 →
+    수요일 배치 재실행 → 수정 소멸, 아무도 모름"** 이다. 그 경로를 직접 돌린다.
+
+    재적재는 /admin/refresh 의 reload 단계가 하는 일과 같다:
+        _build_data_snapshot()  — server/static 에서 원값을 새로 읽어 DATA 교체
+        apply_runtime_params()  — 단가 오버라이드 재주입
+        apply_grid_overrides()  — 격자 판정 오버라이드 재주입
+    """
+    from server import admin
+    from server import main as M
+
+    d = tmp_path / "admin"
+    d.mkdir()
+    monkeypatch.setattr(admin, "VAR", tmp_path)
+    monkeypatch.setattr(admin, "ADMIN_DIR", d)
+    monkeypatch.setattr(admin, "GRID_OVERRIDE_PATH", d / "grid_override.json")
+    monkeypatch.setattr(admin, "OVERRIDE_PATH", d / "params_override.json")
+    monkeypatch.setattr(admin, "HISTORY_PATH", d / "history.jsonl")
+
+    grid0 = c.get("/api/v1/grid?period=am").json()
+    need0 = grid0["kpi"]["needCells"]
+    gid = next(x["id"] for x in grid0["cells"] if x["quadrant"] == "mid")
+    cost0 = c.get("/api/v1/meta").json()["cost"]["drt"]["krw"]
+    new_cost = cost0 + 7_000_000
+
+    rec_id = None
+    try:
+        # ── 사람이 고친다: 격자 판정 + 단가 ────────────────────────────────
+        r = c.post("/api/v1/admin/grid-overrides", json={
+            "gridId": gid, "period": "am", "daytype": "wd",
+            "field": "quadrant", "value": "need", "reason": "배치 생존 테스트"})
+        assert r.status_code == 200, r.text
+        rec_id = r.json()["override"]["id"]
+
+        r = c.post("/api/v1/admin/params", json={
+            "changes": {"cost.drt.krw": new_cost}, "reason": "배치 생존 테스트"})
+        assert r.status_code == 200, r.text
+
+        before = c.get("/api/v1/grid?period=am").json()
+        assert next(x for x in before["cells"] if x["id"] == gid)["quadrant"] == "need"
+        assert before["kpi"]["needCells"] == need0 + 1
+        assert c.get("/api/v1/meta").json()["cost"]["drt"]["krw"] == new_cost
+        hist_before = c.get("/api/v1/admin/history").json()["total"]
+
+        # ── 배치를 다시 돌린다 (reload 단계와 동일한 절차) ─────────────────
+        M.DATA.update(M._build_data_snapshot())
+        admin.apply_runtime_params()
+        admin.apply_grid_overrides()
+
+        # ── 살아남았는가 ──────────────────────────────────────────────────
+        after = c.get("/api/v1/grid?period=am").json()
+        cell = next(x for x in after["cells"] if x["id"] == gid)
+        assert cell["quadrant"] == "need", "재적재가 격자 오버라이드를 지웠다"
+        assert cell["overridden"] is True, "overridden 플래그가 재적재로 떨어졌다"
+        assert cell["quadrantLabel"] == "고수요·저공급"
+        assert after["kpi"]["needCells"] == need0 + 1, "KPI 가 오버라이드를 반영하지 못했다"
+        assert c.get("/api/v1/meta").json()["cost"]["drt"]["krw"] == new_cost, \
+            "재적재가 단가 오버라이드를 기본값으로 되돌렸다"
+        # 이력은 append-only — 재적재로 줄어들지 않는다
+        assert c.get("/api/v1/admin/history").json()["total"] >= hist_before
+
+        # ── 되돌리면 원값으로 복귀하고, 그 뒤 재적재해도 원값이다 ─────────
+        assert c.post("/api/v1/admin/grid-overrides/revoke",
+                      json={"id": rec_id, "reason": "테스트 정리"}).status_code == 200
+        rec_id = None
+        assert c.post("/api/v1/admin/params",
+                      json={"changes": {"cost.drt.krw": None},
+                            "reason": "테스트 정리"}).status_code == 200
+        M.DATA.update(M._build_data_snapshot())
+        admin.apply_runtime_params()
+        admin.apply_grid_overrides()
+        restored = c.get("/api/v1/grid?period=am").json()
+        assert next(x for x in restored["cells"] if x["id"] == gid)["quadrant"] == "mid"
+        assert restored["kpi"]["needCells"] == need0
+        assert c.get("/api/v1/meta").json()["cost"]["drt"]["krw"] == cost0
+    finally:
+        if rec_id:
+            c.post("/api/v1/admin/grid-overrides/revoke",
+                   json={"id": rec_id, "reason": "테스트 정리"})
+        M.DATA.update(M._build_data_snapshot())
+        admin.apply_runtime_params()
+        admin.apply_grid_overrides()
