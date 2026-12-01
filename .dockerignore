@@ -11,6 +11,7 @@
 #      제외해 두면 compose 의 env_file 주입만 유효해져 up -d 로 바로 반영된다.
 .env
 .env.local
+.env.homeserver
 .env.bak*
 
 # 관리자 콘솔 산출(오버라이드·이력·스테이징·백업) — 볼륨으로 마운트한다.

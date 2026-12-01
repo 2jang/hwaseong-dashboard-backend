@@ -30,3 +30,6 @@ dist/
 .idea/
 Thumbs.db
 .DS_Store
+
+# 홈서버 전용 설정
+.env.homeserver
