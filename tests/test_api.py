@@ -96,6 +96,15 @@ def test_unknown_stop_profile_404(c):
     assert c.get("/api/v1/stops/없는정류장/profile").status_code == 404
 
 
+def test_docs_is_scalar_and_default_docs_are_off(c):
+    """API 문서는 /docs 의 Scalar 화면 하나다. FastAPI 기본 Swagger UI·ReDoc 은 끈다."""
+    r = c.get("/docs")
+    assert r.status_code == 200
+    assert "@scalar/api-reference@" in r.text and '"url": "/openapi.json"' in r.text
+    assert c.get("/redoc").status_code == 404
+    assert "/api/v1/meta" in c.get("/openapi.json").json()["paths"]
+
+
 # ══════════════════════════════════════════════════════════════
 # B. 불변식 — 수식과 판정 규칙
 # ══════════════════════════════════════════════════════════════

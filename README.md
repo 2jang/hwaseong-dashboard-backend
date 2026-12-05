@@ -60,7 +60,7 @@ Docker 로도 됩니다 — `docker compose up --build`.
 
 | 주소 | 내용 |
 |---|---|
-| `/docs` | Swagger UI |
+| `/docs` | API 문서 (Scalar) |
 | `/api/v1/meta` | 화면 구성 메타 (격자·시간대·단가·데이터 품질) |
 | `/data/grid_am.json` | 계약 JSON 직접 열람 |
 | `/app/` | **대시보드 화면** — 아래 참고 |

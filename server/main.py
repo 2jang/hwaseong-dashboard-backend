@@ -43,6 +43,7 @@ from pydantic import BaseModel
 
 from . import db
 from . import admin
+from .api_docs import add_scalar_docs
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -182,7 +183,10 @@ def _json(payload) -> Response:
     )
 
 
-app = FastAPI(title="화성시 버스 대시보드 API", version="1.0.0", lifespan=lifespan)
+# API 문서는 /docs 의 Scalar 화면 하나만 둔다(기본 Swagger UI·ReDoc 은 끈다). 내용은 /openapi.json.
+app = FastAPI(title="화성시 버스 대시보드 API", version="1.0.0", lifespan=lifespan,
+              docs_url=None, redoc_url=None)
+add_scalar_docs(app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
